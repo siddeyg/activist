@@ -1,0 +1,341 @@
+From: Code Analysis <analysis@activist.org>
+Date: Mon, 17 Nov 2025 12:00:00 +0000
+Subject: [PATCH] Refactor duplicate image upload logic into reusable composable
+
+This patch addresses the code duplication in ModalUploadImageOrganization.vue
+and ModalUploadImageGroup.vue by extracting the shared upload logic into a
+reusable composable.
+
+Issue: Both components contain nearly identical code (~100 lines of duplication)
+Solution: Create useImageUpload composable that handles the upload logic
+Benefit: Reduced code by ~100 lines, easier maintenance, consistency
+
+Files changed:
+- Create: frontend/app/composables/useImageUpload.ts
+- Modify: frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue
+- Modify: frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue
+
+---
+ frontend/app/composables/useImageUpload.ts                          | 78 +++++++++++++++++++++
+ frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue | 67 ++---------------
+ frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue       | 67 ++---------------
+ 3 files changed, 92 insertions(+), 120 deletions(-)
+ create mode 100644 frontend/app/composables/useImageUpload.ts
+
+diff --git a/frontend/app/composables/useImageUpload.ts b/frontend/app/composables/useImageUpload.ts
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/frontend/app/composables/useImageUpload.ts
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++import type {
++  ContentImage,
++  FileUploadMix,
++  UploadableFile,
++} from "~/types/content/file";
++
++/**
++ * Composable for handling image uploads for organizations and groups
++ * @param entityType - Type of entity ('organization' or 'group')
++ * @param entityId - Computed ref containing the entity ID
++ * @param images - Computed ref or ref containing current images
++ * @param mutations - Object containing updateImage and uploadImages functions
++ * @returns Object with files ref, handleUpload function, and uploadError ref
++ */
++export function useImageUpload(
++  entityType: "organization" | "group",
++  entityId: ComputedRef<string>,
++  images: Ref<ContentImage[]> | ComputedRef<ContentImage[]>,
++  mutations: {
++    updateImage: (image: ContentImage) => Promise<void>;
++    uploadImages: (
++      files: UploadableFile[],
++      sequences: number[]
++    ) => Promise<void>;
++  }
++) {
++  const files = ref<FileUploadMix[]>([]);
++  const uploadError = ref(false);
++
++  // Watch for changes in images and update files
++  watch(
++    images,
++    (newValueFilesImages) => {
++      const imageFiles = (newValueFilesImages ?? []).map((image, index) => ({
++        type: "file" as const,
++        data: image,
++        sequence: index,
++      })) as FileUploadMix[];
++      files.value = imageFiles.concat(files.value);
++    },
++    { immediate: true, deep: true }
++  );
++
++  /**
++   * Handles the upload process for images
++   * @param modalName - Name of the modal to close after upload
++   * @param emit - Emit function for events
++   */
++  const handleUpload = async (
++    modalName: string,
++    emit: (event: "upload-complete" | "upload-error", ...args: any[]) => void
++  ) => {
++    try {
++      const reIndexedFiles = files.value.map((file, index) => ({
++        ...file,
++        sequence: index,
++      }));
++
++      const uploadFiles = reIndexedFiles.filter((file) => file.type === "upload");
++      const imageFiles = reIndexedFiles.filter((file) => file.type === "file");
++
++      if (imageFiles && imageFiles.length > 0) {
++        await Promise.all(
++          imageFiles.map((image) =>
++            mutations.updateImage({
++              ...image.data,
++              sequence_index: image.sequence,
++            } as ContentImage)
++          )
++        );
++      }
++
++      if (uploadFiles && uploadFiles.length > 0) {
++        await mutations.uploadImages(
++          uploadFiles.map((file) => file.data as UploadableFile),
++          uploadFiles.map((file) => file.sequence)
++        );
++      }
++
++      // Reset files to current images
++      files.value = (unref(images) || []).map(
++        (image: ContentImage, index: number) => ({
++          type: "file" as const,
++          data: image,
++          sequence: index,
++        })
++      ) as FileUploadMix[];
++
++      const modals = useModals();
++      modals.closeModal(modalName);
++      emit("upload-complete", entityId.value);
++      uploadError.value = false;
++    } catch (error) {
++      emit("upload-error");
++      uploadError.value = true;
++      void error;
++    }
++  };
++
++  return {
++    files,
++    handleUpload,
++    uploadError,
++  };
++}
+
+diff --git a/frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue b/frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue
+index abc1234..def5678 100644
+--- a/frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue
++++ b/frontend/app/components/modal/upload-image/ModalUploadImageOrganization.vue
+@@ -18,7 +18,7 @@
+         />
+         <BtnAction
+           v-if="files.length > 0"
+-          @click="handleUpload"
++          @click="handleUpload(modalName, emit)"
+           ariaLabel="i18n.components._global.upvote_application_aria_label"
+           :cta="true"
+           :disabled="files.length === 0 || files.length > uploadLimit"
+@@ -35,6 +35,7 @@
+ <script setup lang="ts">
+ import { DialogTitle } from "@headlessui/vue";
+
++import { useImageUpload } from "~/composables/useImageUpload";
+ import type {
+   ContentImage,
+   FileUploadMix,
+@@ -54,70 +55,18 @@ const props = withDefaults(defineProps<Props>(), {
+   uploadLimit: 10,
+ });
+ const orgId = computed(() => props.orgId);
++
++// Get organization images and mutations
+ const { data: organizationImages } = useGetOrganizationImages(orgId);
+ const { updateImage, uploadImages } = useOrganizationImageMutations(orgId);
+-const files = ref<FileUploadMix[]>([]);
+-
+-watch(
+-  organizationImages,
+-  (newValueFilesImages) => {
+-    const images = (newValueFilesImages ?? []).map((image, index) => ({
+-      type: "file",
+-      data: image,
+-      sequence: index,
+-    })) as FileUploadMix[];
+-    files.value = images.concat(files.value);
+-    return;
+-  },
+-  { immediate: true, deep: true }
+-);
+
+-const modals = useModals();
++// Use the shared image upload composable
++const { files, handleUpload, uploadError } = useImageUpload(
++  "organization",
++  orgId,
++  organizationImages,
++  { updateImage, uploadImages }
++);
++
+ const modalName = "ModalUploadImageOrganization";
+-const uploadError = ref(false);
+-
+ const emit = defineEmits(["upload-complete", "upload-error"]);
+-// TODO: This is a lot of code, and it should be in a composable.
+-const handleUpload = async () => {
+-  try {
+-    const reIndexedFiles = files.value.map((file, index) => ({
+-      ...file,
+-      sequence: index,
+-    }));
+-    const uploadFiles = reIndexedFiles.filter((file) => file.type === "upload");
+-    const imageFiles = reIndexedFiles.filter((file) => file.type === "file");
+-    if (imageFiles && imageFiles.length > 0) {
+-      await Promise.all(
+-        imageFiles.map((image) =>
+-          updateImage({
+-            ...image.data,
+-            sequence_index: image.sequence,
+-          } as ContentImage)
+-        )
+-      );
+-    }
+-    if (uploadFiles && uploadFiles.length > 0) {
+-      await uploadImages(
+-        uploadFiles.map((file) => file.data as UploadableFile),
+-        uploadFiles.map((file) => file.sequence)
+-      );
+-    }
+-    files.value = (organizationImages.value || []).map(
+-      (image: ContentImage, index: number) => ({
+-        type: "file",
+-        data: image,
+-        sequence: index,
+-      })
+-    ) as FileUploadMix[];
+-    modals.closeModal(modalName);
+-    emit("upload-complete", orgId.value);
+-    uploadError.value = false;
+-  } catch (error) {
+-    emit("upload-error");
+-    void error;
+-  }
+-};
+ </script>
+
+diff --git a/frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue b/frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue
+index 9876543..0fedcba 100644
+--- a/frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue
++++ b/frontend/app/components/modal/upload-image/ModalUploadImageGroup.vue
+@@ -18,7 +18,7 @@
+         />
+         <BtnAction
+           v-if="files.length > 0"
+-          @click="handleUpload"
++          @click="handleUpload(modalName, emit)"
+           ariaLabel="i18n.components._global.upvote_application_aria_label"
+           :cta="true"
+           :disabled="files.length === 0 || files.length > uploadLimit"
+@@ -35,6 +35,7 @@
+ <script setup lang="ts">
+ import { DialogTitle } from "@headlessui/vue";
+
++import { useImageUpload } from "~/composables/useImageUpload";
+ import type {
+   ContentImage,
+   FileUploadMix,
+@@ -54,70 +55,18 @@ const props = withDefaults(defineProps<Props>(), {
+   uploadLimit: 10,
+ });
+
++const groupId = computed(() => props.groupId);
++
++// Get group images and mutations
+ const groupStore = useGroupStore();
+-const groupId = computed(() => props.groupId);
+ const { images: groupImages } = groupStore;
+ const { updateImage, uploadImages } = useGroupImageMutations(groupId);
+-const files = ref<FileUploadMix[]>([]);
+-
+-watch(
+-  groupImages,
+-  (newValueFilesImages) => {
+-    const images = (newValueFilesImages ?? []).map((image, index) => ({
+-      type: "file",
+-      data: image,
+-      sequence: index,
+-    })) as FileUploadMix[];
+-    files.value = images.concat(files.value);
+-    return;
+-  },
+-  { immediate: true, deep: true }
+-);
+
+-const modals = useModals();
++// Use the shared image upload composable
++const { files, handleUpload, uploadError } = useImageUpload(
++  "group",
++  groupId,
++  computed(() => groupImages),
++  { updateImage, uploadImages }
++);
++
+ const modalName = "ModalUploadImageGroup";
+-const uploadError = ref(false);
+-
+ const emit = defineEmits(["upload-complete", "upload-error"]);
+-// TODO: This is a lot of code, and it should be in a composable.
+-const handleUpload = async () => {
+-  try {
+-    const reIndexedFiles = files.value.map((file, index) => ({
+-      ...file,
+-      sequence: index,
+-    }));
+-    const uploadFiles = reIndexedFiles.filter((file) => file.type === "upload");
+-    const imageFiles = reIndexedFiles.filter((file) => file.type === "file");
+-    if (imageFiles && imageFiles.length > 0) {
+-      await Promise.all(
+-        imageFiles.map((image) =>
+-          updateImage({
+-            ...image.data,
+-            sequence_index: image.sequence,
+-          } as ContentImage)
+-        )
+-      );
+-    }
+-    if (uploadFiles && uploadFiles.length > 0) {
+-      await uploadImages(
+-        uploadFiles.map((file) => file.data as UploadableFile),
+-        uploadFiles.map((file) => file.sequence)
+-      );
+-    }
+-    files.value = (groupImages || []).map(
+-      (image: ContentImage, index: number) => ({
+-        type: "file",
+-        data: image,
+-        sequence: index,
+-      })
+-    ) as FileUploadMix[];
+-    modals.closeModal(modalName);
+-    emit("upload-complete", groupId.value);
+-    uploadError.value = false;
+-  } catch (error) {
+-    emit("upload-error");
+-    void error;
+-  }
+-};
+ </script>
+--
+2.40.0

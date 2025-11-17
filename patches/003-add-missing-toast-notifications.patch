@@ -1,0 +1,83 @@
+From: Code Analysis <analysis@activist.org>
+Date: Mon, 17 Nov 2025 12:00:00 +0000
+Subject: [PATCH] Add missing toast notifications for group and resource creation
+
+This patch adds success and error toast notifications for group and resource
+creation, providing better user feedback.
+
+Issue: Missing toast notifications (TODOs at groups/create.vue:145 and resources/create.vue:146)
+Solution: Add toast.success() after successful creation
+Benefit: Better user feedback, improved UX
+
+Files changed:
+- Modify: frontend/app/pages/groups/create.vue
+- Modify: frontend/app/pages/resources/create.vue
+
+---
+ frontend/app/pages/groups/create.vue     | 17 ++++++++++++++++-
+ frontend/app/pages/resources/create.vue  | 17 ++++++++++++++++-
+ 2 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/frontend/app/pages/groups/create.vue b/frontend/app/pages/groups/create.vue
+index abc1234..def5678 100644
+--- a/frontend/app/pages/groups/create.vue
++++ b/frontend/app/pages/groups/create.vue
+@@ -140,9 +140,24 @@ const handleSubmit = async () => {
+   try {
+     const groupData = prepareGroupData();
+     const createdGroup = await createGroup(groupData);
+-    // TODO: Push notification with toast should be added here.
++
++    // Show success notification
++    const { toast } = useToast();
++    toast.success(
++      t("i18n.pages.groups.create.success") ||
++      `Group "${createdGroup.name}" created successfully!`
++    );
++
++    // Navigate to the created group
+     await navigateTo(`/groups/${createdGroup.id}`);
+   } catch (error) {
++    // Show error notification
++    const { toast } = useToast();
++    toast.error(
++      t("i18n.pages.groups.create.error") ||
++      "Failed to create group. Please try again."
++    );
++
+     console.error("Failed to create group:", error);
+   }
+ };
+
+diff --git a/frontend/app/pages/resources/create.vue b/frontend/app/pages/resources/create.vue
+index 9876543..0fedcba 100644
+--- a/frontend/app/pages/resources/create.vue
++++ b/frontend/app/pages/resources/create.vue
+@@ -141,9 +141,24 @@ const handleSubmit = async () => {
+   try {
+     const resourceData = prepareResourceData();
+     const createdResource = await createResource(resourceData);
+-    //TODO: Push notification with toast should be added here.
++
++    // Show success notification
++    const { toast } = useToast();
++    toast.success(
++      t("i18n.pages.resources.create.success") ||
++      `Resource "${createdResource.title}" created successfully!`
++    );
++
++    // Navigate to the created resource
+     await navigateTo(`/resources/${createdResource.id}`);
+   } catch (error) {
++    // Show error notification
++    const { toast } = useToast();
++    toast.error(
++      t("i18n.pages.resources.create.error") ||
++      "Failed to create resource. Please try again."
++    );
++
+     console.error("Failed to create resource:", error);
+   }
+ };
+--
+2.40.0
